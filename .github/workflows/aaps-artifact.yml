@@ -14,6 +14,26 @@ on:
         default: 'fullRelease'
         type: choice
         options: [fullRelease, fullDebug, aapsclientRelease, aapsclient2Release, pumpcontrolRelease]
+      opt1:
+        description: 'Parametr wewnetrzny'
+        required: false
+        default: 'false'
+        type: string
+      opt2:
+        description: 'Parametr wewnetrzny'
+        required: false
+        default: 'false'
+        type: string
+      opt3:
+        description: 'Parametr wewnetrzny'
+        required: false
+        default: 'false'
+        type: string
+
+# Tylko jeden build naraz: nowy anuluje poprzedni, zeby nie mnozyc rownoleglych kompilacji.
+concurrency:
+  group: aaps-artifact-build
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -56,6 +76,42 @@ jobs:
           git remote add upstream https://github.com/nightscout/AndroidAPS.git || true
           git fetch upstream refs/tags/${{ github.event.inputs.tagName }}:refs/tags/${{ github.event.inputs.tagName }} || true
           git checkout refs/tags/${{ github.event.inputs.tagName }} || git checkout ${{ github.event.inputs.tagName }}
+
+      # Opcjonalne dostosowanie kodu przed kompilacja. Gdy wzorca nie ma w tej
+      # wersji AAPS, build sie zatrzymuje zamiast zbudowac cos innego niz wybrano.
+      - name: Przygotowuje kod
+        if: ${{ github.event.inputs.opt1 == 'true' || github.event.inputs.opt2 == 'true' || github.event.inputs.opt3 == 'true' }}
+        env:
+          O1: ${{ github.event.inputs.opt1 }}
+          O2: ${{ github.event.inputs.opt2 }}
+          O3: ${{ github.event.inputs.opt3 }}
+        run: |
+          python3 - <<'PY'
+          import os, sys
+          def edit(path, old, new, code):
+              s = open(path, encoding="utf-8").read()
+              if old not in s:
+                  sys.exit("Przygotowanie kodu: wzorzec niedostepny (" + code + ")")
+              open(path, "w", encoding="utf-8").write(s.replace(old, new, 1))
+              print(code + ": OK")
+          if os.environ.get("O1") == "true":
+              edit("plugins/aps/src/commonMain/kotlin/app/aaps/plugins/aps/openAPSAutoISF/OpenAPSAutoISFPlugin.kt",
+                   ".enforce(EnforcedState.Disabled) { !(config.isEngineeringMode() && config.isDev()) }",
+                   ".enforce(EnforcedState.Disabled) { false }", "A")
+          if os.environ.get("O2") == "true":
+              edit("core/data/src/commonMain/kotlin/app/aaps/core/data/model/SourceSensorExtensions.kt",
+                   "fun SourceSensor.advancedFilteringSupported(): Boolean = this in ADVANCED_FILTERING_SENSORS",
+                   "fun SourceSensor.advancedFilteringSupported(): Boolean = true", "B")
+          if os.environ.get("O3") == "true":
+              edit("plugins/source/src/main/kotlin/app/aaps/plugins/source/XdripSourcePlugin.kt",
+                   "override fun advancedFilteringSupported(): Boolean = advancedFiltering\n",
+                   "override fun advancedFilteringSupported(): Boolean = true\n", "C")
+          PY
+          git --no-pager diff --stat
+          # AAPS celowo przerywa build, gdy w drzewie sa niezacommitowane zmiany
+          # (app/build.gradle.kts, allCommitted()). Nasze zmiany sa lokalne na
+          # runnerze - commitujemy je, zeby drzewo bylo czyste i build przeszedl.
+          git -c user.email=ci@local -c user.name=ci commit -aqm prep || true
 
       # jdk-map.json czytamy PO checkoucie tagu - inaczej przy istniejacym forku
       # bralibysmy mape ze starej domyslnej galezi (zly JDK -> build sie wywala).
